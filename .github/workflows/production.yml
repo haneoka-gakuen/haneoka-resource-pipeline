@@ -15,6 +15,16 @@ on:
         type: choice
         options: [both, jp, intl]
         default: both
+      source_id:
+        description: Existing immutable source for a single server
+        type: string
+      package_r2_key:
+        description: Verified package CAS key for a single server
+        type: string
+      ktx2:
+        description: Package original runtime texture blocks
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -32,6 +42,23 @@ jobs:
     outputs:
       sha: ${{ steps.source.outputs.sha }}
     steps:
+      - name: Validate optional resource inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SERVER: ${{ inputs.server }}
+          OPERATION: ${{ inputs.operation }}
+          SOURCE: ${{ inputs.source_id }}
+          PACKAGE: ${{ inputs.package_r2_key }}
+        run: |
+          if [[ -n "$PACKAGE" || -n "$SOURCE" ]]; then
+            [[ "$OPERATION" == pipeline && ( "$SERVER" == jp || "$SERVER" == intl ) ]]
+            if [[ -n "$PACKAGE" ]]; then
+              [[ -z "$SOURCE" && "$PACKAGE" =~ ^cas/v1/sha256/([a-f0-9]{2})/([a-f0-9]{64})$ ]]
+              [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]:0:2}" ]]
+            else
+              [[ "$SOURCE" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ ]]
+            fi
+          fi
       - name: Pin the Haneoka source revision
         id: source
         env:
@@ -66,6 +93,9 @@ jobs:
     with:
       github_environment: resource-jp
       server: jp
+      ktx2: ${{ github.event_name == 'schedule' || inputs.ktx2 || false }}
+      package_r2_key: ${{ inputs.package_r2_key }}
+      source_id: ${{ inputs.source_id }}
       source_repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
       source_ref: ${{ needs.source.outputs.sha }}
     secrets: inherit
@@ -77,6 +107,9 @@ jobs:
     with:
       github_environment: resource-intl
       server: intl
+      ktx2: ${{ github.event_name == 'schedule' || inputs.ktx2 || false }}
+      package_r2_key: ${{ inputs.package_r2_key }}
+      source_id: ${{ inputs.source_id }}
       source_repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
       source_ref: ${{ needs.source.outputs.sha }}
     secrets: inherit
