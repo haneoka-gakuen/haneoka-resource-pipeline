@@ -409,7 +409,7 @@ jobs:
               fi
             fi
           fi
-      - name: Refresh the server CDN secret in both repositories
+      - name: Refresh the server CDN secret in the deployment repository
         if: inputs.audience == 'production' && steps.source_input.outcome == 'success' && steps.source_input.outputs.deferred != 'true'
         continue-on-error: true
         shell: bash
@@ -433,17 +433,8 @@ jobs:
           echo "::add-mask::$auth"
 
           environment="resource-$RESOURCE_SERVER"
-          status=0
-          for repo in haneoka-org/haneoka-resource-pipeline haneoka-gakuen/haneoka; do
-            if printf '%s' "$auth" | timeout 30s gh secret set RESOURCE_CDN_AUTHORIZATION --repo "$repo" --env "$environment" ||
-                printf '%s' "$auth" | timeout 30s gh secret set RESOURCE_CDN_AUTHORIZATION --repo "$repo" --env "$environment"; then
-              echo "Updated RESOURCE_CDN_AUTHORIZATION in $repo / $environment"
-            else
-              echo "::warning::Could not refresh RESOURCE_CDN_AUTHORIZATION in $repo / $environment"
-              status=1
-            fi
-          done
-          exit "$status"
+          printf '%s' "$auth" | timeout 30s gh secret set RESOURCE_CDN_AUTHORIZATION --repo "$GITHUB_REPOSITORY" --env "$environment" ||
+            printf '%s' "$auth" | timeout 30s gh secret set RESOURCE_CDN_AUTHORIZATION --repo "$GITHUB_REPOSITORY" --env "$environment"
       - name: Export build identity
         id: identity
         run: |
