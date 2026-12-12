@@ -1,0 +1,84 @@
+name: Private build cache
+description: Keep authorized inputs and private compilation results encrypted in the public runner cache
+inputs:
+  operation:
+    required: true
+    description: restore or save
+  key:
+    required: true
+    description: Build identity
+  path:
+    required: true
+    description: Trusted workspace paths, one per line
+  restore-keys:
+    required: false
+    default: ""
+    description: Optional fallback prefix
+  artifact-key:
+    required: true
+    description: Private transfer key
+outputs:
+  cache-primary-key:
+    description: Requested build identity
+    value: ${{ inputs.key }}
+  cache-hit:
+    description: Authenticated exact hit
+    value: ${{ steps.unpack.outputs.hit }}
+runs:
+  using: composite
+  steps:
+    - id: restore
+      if: inputs.operation == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        key: sealed-v1-${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys && format('sealed-v1-{0}', inputs.restore-keys) || '' }}
+        path: ${{ runner.temp }}/private-build-cache/entry.enc
+    - id: unpack
+      if: steps.restore.outputs.cache-matched-key != ''
+      shell: bash
+      env:
+        STATIC_ARTIFACT_KEY: ${{ inputs.artifact-key }}
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+        EXACT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        dir="$RUNNER_TEMP/private-build-cache"
+        archive="$dir/$(printf '%s' "$MATCHED" | sha256sum | cut -d' ' -f1).tar.zst"
+        mv "$dir/entry.enc" "$archive.enc"
+        if ! GITHUB_RUN_ID=0 node scripts/build/static-transfer.mjs open "$archive.enc"; then
+          rm -f "$archive.enc"
+          echo "::warning::Discarded cache that failed authentication"
+          exit 0
+        fi
+        tar --zstd -xf "$archive" --no-same-owner --no-same-permissions
+        rm "$archive"
+        echo "hit=$EXACT" >> "$GITHUB_OUTPUT"
+    - id: pack
+      if: inputs.operation == 'save'
+      shell: bash
+      env:
+        STATIC_ARTIFACT_KEY: ${{ inputs.artifact-key }}
+        PRIMARY: sealed-v1-${{ inputs.key }}
+        PATHS: ${{ inputs.path }}
+      run: |
+        dir="$RUNNER_TEMP/private-build-cache"
+        mkdir -p "$dir"
+        archive="$dir/$(printf '%s' "$PRIMARY" | sha256sum | cut -d' ' -f1).tar.zst"
+        files=()
+        while IFS= read -r pattern; do
+          [[ -n "$pattern" && "$pattern" != /* && "$pattern" != *..* ]] || continue
+          while IFS= read -r file; do files+=("$file"); done < <(compgen -G "$pattern" || true)
+        done <<< "$PATHS"
+        if (( ${#files[@]} == 0 )); then exit 0; fi
+        tar --use-compress-program="zstd -T2 -3" -cf "$archive" -- "${files[@]}"
+        GITHUB_RUN_ID=0 node scripts/build/static-transfer.mjs seal "$archive"
+        mv "$archive.enc" "$dir/entry.enc"
+        echo "ready=true" >> "$GITHUB_OUTPUT"
+    - if: steps.pack.outputs.ready == 'true'
+      uses: actions/cache/save@v6
+      with:
+        key: sealed-v1-${{ inputs.key }}
+        path: ${{ runner.temp }}/private-build-cache/entry.enc
+    - shell: bash
+      if: always()
+      run: rm -f "$RUNNER_TEMP/private-build-cache/entry.enc"
