@@ -43,7 +43,7 @@ jobs:
       - name: Check out the source and its pinned submodules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka-platform
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: refs/heads/main
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           path: source

@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
@@ -74,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ matrix.source }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2

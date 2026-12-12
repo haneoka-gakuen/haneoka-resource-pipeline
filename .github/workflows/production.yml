@@ -35,9 +35,10 @@ jobs:
       - name: Pin the Haneoka source revision
         id: source
         env:
+          SOURCE_REPOSITORY: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
         run: |
-          sha="$(gh api repos/haneoka-gakuen/haneoka/branches/main --jq '.commit.sha')"
+          sha="$(gh api "repos/$SOURCE_REPOSITORY/branches/main" --jq '.commit.sha')"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
           printf '**Haneoka source** `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
@@ -65,7 +66,7 @@ jobs:
     with:
       github_environment: resource-jp
       server: jp
-      source_repository: haneoka-gakuen/haneoka
+      source_repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
       source_ref: ${{ needs.source.outputs.sha }}
     secrets: inherit
 
@@ -76,7 +77,7 @@ jobs:
     with:
       github_environment: resource-intl
       server: intl
-      source_repository: haneoka-gakuen/haneoka
+      source_repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
       source_ref: ${{ needs.source.outputs.sha }}
     secrets: inherit
 

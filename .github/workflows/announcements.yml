@@ -77,11 +77,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
           persist-credentials: false
+      - name: Fetch pinned private components
+        env:
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: >-
+            !f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$SOURCE_READ_TOKEN"; fi; }; f
+        run: git submodule update --init --depth 1 --jobs 2 -- scripts/ingest scripts/extract
       - name: Validate resource source audience
         run: |
           audience=production

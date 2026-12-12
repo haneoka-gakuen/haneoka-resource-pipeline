@@ -3,6 +3,8 @@ name: Render and index complete locale
 on:
   workflow_call:
     secrets:
+      STATIC_ARTIFACT_KEY:
+        required: true
       R2_ACCESS_KEY_ID:
         required: false
       R2_SECRET_ACCESS_KEY:
@@ -125,7 +127,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.checkpoint.outputs.complete == ''
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
@@ -148,6 +150,14 @@ jobs:
         with:
           name: ${{ inputs.inputs_artifact }}
           path: .output
+      - name: Authenticate shared inputs
+        if: steps.checkpoint.outputs.complete == ''
+        env:
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: |
+          node scripts/build/static-transfer.mjs open .output/static-inputs.tar.zst.enc
+          tar --zstd -xf .output/static-inputs.tar.zst -C .output
+          rm .output/static-inputs.tar.zst
       - name: Restore verified common artifacts and immutable inputs
         if: steps.checkpoint.outputs.complete == ''
         run: |
@@ -170,11 +180,16 @@ jobs:
           node scripts/build/finalize-frontend.mjs --materialize-only
           node scripts/build/static-build-shards.mjs seal-render --root "$PWD" --locale "$STATIC_BUILD_LOCALE" --partition "$STATIC_BUILD_PARTITION" --plan .output/static-shard-plan.json --inputs .output/static-frozen-inputs/manifest.json --output .output/static-render-part
           tar --use-compress-program="zstd -T2 -3" -cf .output/static-render-part.tar.zst -C .output/static-render-part .
+      - name: Seal the render partition for transfer
+        if: steps.checkpoint.outputs.complete == '' && steps.checkpoint.outputs.render == ''
+        env:
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: node scripts/build/static-transfer.mjs seal .output/static-render-part.tar.zst
       - uses: actions/upload-artifact@v7
         if: steps.checkpoint.outputs.complete == '' && steps.checkpoint.outputs.render == ''
         with:
           name: static-render-${{ inputs.inputs_sha }}-${{ inputs.locale }}-${{ matrix.partition }}
-          path: .output/static-render-part.tar.zst
+          path: .output/static-render-part.tar.zst.enc
           include-hidden-files: true
           compression-level: 0
           retention-days: 7
@@ -217,6 +232,7 @@ jobs:
           preupload: ${{ inputs.preupload }}
           verify_uploads: ${{ inputs.verify_uploads }}
           github_token: ${{ github.token }}
+          artifact_key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           cloudflare_account_id: ${{ inputs.preupload && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
           cloudflare_api_token: ${{ inputs.preupload && secrets.CLOUDFLARE_API_TOKEN || '' }}
   finalize:
@@ -281,7 +297,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.checkpoint.outputs.complete != 'true'
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
@@ -301,5 +317,6 @@ jobs:
           preupload: ${{ inputs.preupload }}
           verify_uploads: ${{ inputs.verify_uploads }}
           github_token: ${{ github.token }}
+          artifact_key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           cloudflare_account_id: ${{ inputs.preupload && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
           cloudflare_api_token: ${{ inputs.preupload && secrets.CLOUDFLARE_API_TOKEN || '' }}

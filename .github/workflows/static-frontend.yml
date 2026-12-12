@@ -7,6 +7,8 @@ concurrency:
 on:
   workflow_call:
     secrets:
+      STATIC_ARTIFACT_KEY:
+        required: true
       SOURCE_READ_TOKEN:
         required: true
       CONTENT_BUILD_TOKEN:
@@ -109,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 0
@@ -431,21 +433,25 @@ jobs:
           node scripts/build/static-build-inputs.mjs pack-merge --manifest .output/static-frozen-inputs/manifest.json --output .output/static-merge-inputs
           tar --use-compress-program="zstd -T2 -3" -cf .output/static-merge-inputs.tar.zst -C .output static-merge-inputs static-shard-plan.json
           node --input-type=module -e 'import fs from "node:fs";const result=JSON.parse(fs.readFileSync(".output/static-freeze-result.json"));fs.appendFileSync(process.env.GITHUB_OUTPUT,`inputs_sha=${result.sha256}\nartifact=static-inputs-${process.env.GITHUB_SHA}-${process.env.GITHUB_RUN_ID}-${result.sha256}\nmerge_artifact=static-merge-inputs-${process.env.GITHUB_SHA}-${process.env.GITHUB_RUN_ID}-${result.sha256}\n`);'
+      - name: Seal shared inputs for transfer
+        env:
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: |
+          tar --use-compress-program="zstd -T2 -3" -cf .output/static-inputs.tar.zst -C .output static-frozen-inputs static-shard-plan.json
+          node scripts/build/static-transfer.mjs seal .output/static-inputs.tar.zst .output/static-merge-inputs.tar.zst
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.freeze.outputs.artifact }}
-          path: |
-            .output/static-frozen-inputs
-            .output/static-shard-plan.json
+          path: .output/static-inputs.tar.zst.enc
           include-hidden-files: true
-          compression-level: 6
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: Save compact merge inputs
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.freeze.outputs.merge_artifact }}
-          path: .output/static-merge-inputs.tar.zst
+          path: .output/static-merge-inputs.tar.zst.enc
           include-hidden-files: true
           compression-level: 0
           retention-days: 7
@@ -519,6 +525,7 @@ jobs:
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+      STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
       CONTENT_BUILD_TOKEN: ${{ secrets.CONTENT_BUILD_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -578,7 +585,7 @@ jobs:
           [[ "$VERIFICATION_ONLY" == "false" && "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" != "pull_request" ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 0
@@ -606,6 +613,10 @@ jobs:
         with:
           name: ${{ needs.prepare.outputs.merge_artifact }}
           path: .output
+      - name: Authenticate merge inputs
+        env:
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: node scripts/build/static-transfer.mjs open .output/static-merge-inputs.tar.zst.enc
       - name: Restore only verified packages and common assets
         run: |
           tar --zstd -xf .output/static-merge-inputs.tar.zst -C .output
@@ -615,6 +626,10 @@ jobs:
         with:
           pattern: static-part-${{ needs.prepare.outputs.inputs_sha }}-*
           path: .output/static-parts
+      - name: Authenticate locale archives
+        env:
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: node scripts/build/static-transfer.mjs open .output/static-parts/*/static-part.tar.zst.enc
       - name: Verify every document, common asset and search language
         run: |
           node scripts/build/static-build-shards.mjs merge --plan .output/static-shard-plan.json --parts .output/static-parts --inputs .output/static-merge-inputs/manifest.json --output .output/static-merged --consume-parts --archived-parts

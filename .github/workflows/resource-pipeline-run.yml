@@ -107,11 +107,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
           persist-credentials: false
+      - name: Fetch pinned private components
+        env:
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: >-
+            !f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$SOURCE_READ_TOKEN"; fi; }; f
+        run: git submodule update --init --depth 1 --jobs 2 -- scripts/ingest scripts/extract
       - name: Validate the public server classification
         env:
           PIPELINE_AUDIENCE: ${{ inputs.audience }}
@@ -155,14 +164,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
           persist-credentials: false
+      - name: Fetch pinned private components
+        env:
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: >-
+            !f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$SOURCE_READ_TOKEN"; fi; }; f
+        run: git submodule update --init --depth 1 --jobs 2 -- scripts/ingest scripts/extract
       - uses: ./.github/actions/setup-resource-pipeline
       - name: Notify collector of the detected publisher version
-        if: inputs.audience == 'production' && inputs.source_repository == 'haneoka-gakuen/haneoka' && inputs.source_id == '' && inputs.package_r2_key == '' && inputs.package_source_server == '' && (inputs.server == 'jp' || inputs.server == 'intl')
+        if: inputs.audience == 'production' && inputs.source_repository == vars.HANEOKA_SOURCE_REPOSITORY && inputs.source_id == '' && inputs.package_r2_key == '' && inputs.package_source_server == '' && (inputs.server == 'jp' || inputs.server == 'intl')
         env:
           COLLECTOR_CLIENT_VERSION_TOKEN: ${{ secrets.collector_client_version_token }}
         run: |
@@ -644,11 +662,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
           persist-credentials: false
+      - name: Fetch pinned private components
+        env:
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: >-
+            !f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$SOURCE_READ_TOKEN"; fi; }; f
+        run: git submodule update --init --depth 1 --jobs 2 -- scripts/ingest scripts/extract
       - uses: ./.github/actions/setup-resource-pipeline
       - name: Restore this shard's input archive
         if: needs.prepare.outputs.delta != 'true' && needs.prepare.outputs.shard_archives == 'true'
@@ -781,7 +808,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: haneoka-gakuen/haneoka
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
