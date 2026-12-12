@@ -166,9 +166,11 @@ jobs:
           done
           key="$(node scripts/build/static-build-inputs.mjs catalog-cache-key)"
           echo "key=$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         id: catalog-cache
         with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: |
             data/static-catalog/v1
             data/static-catalog/blobs/v1
@@ -196,27 +198,35 @@ jobs:
           printf '%s  %s\n' "$EMBED_COMPAT_SHA256" "$archive" | sha256sum --check --status
           mkdir -p public/embed
           tar --zstd --no-same-owner --no-same-permissions -xf "$archive" -C public/embed
-      - uses: actions/cache/restore@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         id: cubism-cache
         with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: data/static-catalog/cubism-model-metadata/v1
           key: cubism-model-metadata-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: cubism-model-metadata-v1-${{ runner.os }}-
-      - uses: actions/cache/restore@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         id: render-cache
         with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: data/static-render/model-v1
           key: model-render-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: model-render-v1-${{ runner.os }}-
-      - uses: actions/cache/restore@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         id: provider-http-cache
         with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: data/provider-static/http-cache
           key: provider-http-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: provider-http-v1-${{ runner.os }}-
-      - uses: actions/cache/restore@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         id: provider-snapshot-cache
         with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: |
             data/provider-static/snapshots
             data/provider-static/entities/payloads
@@ -228,9 +238,11 @@ jobs:
         run: |
           echo "key=$(node scripts/build/package-build-cache.mjs key)" >> "$GITHUB_OUTPUT"
           echo "engine_key=$(node scripts/build/package-build-cache.mjs key team-engine)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         id: package-cache
         with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: |
             .output/compiled-packages/manifest.json
             packages/*/dist
@@ -240,9 +252,11 @@ jobs:
             .dependencies/*/packages/*/dist
             .dependencies/*/packages/*/src/generated
           key: compiled-frontend-v1-${{ runner.os }}-${{ steps.package-identity.outputs.key }}
-      - uses: actions/cache/restore@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         id: team-engine-cache
         with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: |
             .output/compiled-packages/team-engine.json
             src/lib/team-builder/engine/generated/team-engine.wasm
@@ -298,9 +312,11 @@ jobs:
           done
       - name: Register page snapshot reader
         run: node scripts/build/catalog-pages.mjs --register
-      - uses: actions/cache/save@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         if: steps.package-cache.outputs.cache-hit != 'true'
         with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: |
             .output/compiled-packages/manifest.json
             packages/*/dist
@@ -310,9 +326,11 @@ jobs:
             .dependencies/*/packages/*/dist
             .dependencies/*/packages/*/src/generated
           key: compiled-frontend-v1-${{ runner.os }}-${{ steps.package-identity.outputs.key }}
-      - uses: actions/cache/save@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         if: steps.team-engine-cache.outputs.cache-hit != 'true'
         with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: |
             .output/compiled-packages/team-engine.json
             src/lib/team-builder/engine/generated/team-engine.wasm
@@ -367,8 +385,10 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore verified entity projections
         id: projection-cache
-        uses: actions/cache/restore@v6
+        uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: data/static-projections/v2/${{ steps.projection-identity.outputs.key }}
           key: static-projections-${{ env.STATIC_CATALOG_TOKEN != '' && 'build' || 'public' }}-v2-${{ runner.os }}-${{ steps.projection-identity.outputs.key }}
       - name: Retain the approved sponsor snapshot while provider credentials are unavailable
@@ -412,8 +432,10 @@ jobs:
           node scripts/build/static-build-inputs.mjs compact-catalog-cache --root "$PWD" --capture "$STATIC_BUILD_INPUT_ROOT"
       - name: Save verified entity projections
         if: steps.projection-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: data/static-projections/v2/${{ steps.projection-identity.outputs.key }}
           key: ${{ steps.projection-cache.outputs.cache-primary-key }}
       - name: Publish completed chart computations without changing core snapshots
@@ -456,9 +478,11 @@ jobs:
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
-      - uses: actions/cache/save@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         if: always() && steps.catalog-cache.outputs.cache-primary-key != '' && steps.catalog-cache.outputs.cache-hit != 'true'
         with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: |
             data/static-catalog/v1
             data/static-catalog/blobs/v1
@@ -468,27 +492,35 @@ jobs:
         with:
           path: public/embed
           key: ${{ steps.embed-cache.outputs.cache-primary-key }}
-      - uses: actions/cache/save@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         if: always() && steps.cubism-cache.outputs.cache-primary-key != '' && steps.cubism-cache.outputs.cache-hit != 'true'
         with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: data/static-catalog/cubism-model-metadata/v1
           key: ${{ steps.cubism-cache.outputs.cache-primary-key }}
-      - uses: actions/cache/save@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         if: always() && steps.render-cache.outputs.cache-primary-key != '' && steps.render-cache.outputs.cache-hit != 'true'
         with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: data/static-render/model-v1
           key: ${{ steps.render-cache.outputs.cache-primary-key }}
-      - uses: actions/cache/save@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         if:
           always() && steps.provider-http-cache.outputs.cache-primary-key != '' && steps.provider-http-cache.outputs.cache-hit
           != 'true'
         with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: data/provider-static/http-cache
           key: ${{ steps.provider-http-cache.outputs.cache-primary-key }}
-      - uses: actions/cache/save@v6
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         if: always() && steps.provider-snapshot-cache.outputs.cache-primary-key != '' &&
           steps.provider-snapshot-cache.outputs.cache-hit != 'true'
         with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
           path: |
             data/provider-static/snapshots
             data/provider-static/entities/payloads
