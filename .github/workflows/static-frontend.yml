@@ -803,3 +803,37 @@ jobs:
             .output/deployment/publication-context.json
           retention-days: 30
           if-no-files-found: ignore
+      - name: Fetch the pinned Linux export tool
+        if: steps.publish.outputs.published == 'true' && inputs.source_ref == vars.SERVER_BUNDLE_SOURCE
+        id: server_tool
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            'repos/haneoka-gakuen/haneoka-server/contents/release.mjs?ref=b254f4f9651202b6a9f5eab1d2382db638c36f00' > "$RUNNER_TEMP/release.mjs"
+          echo "d9b06a83d632021d62e25b8568afa465a97d2546c907fac4462d886a111f40c3  $RUNNER_TEMP/release.mjs" | sha256sum --check
+      - name: Export the public Linux site from the verified deployment
+        if: steps.server_tool.outcome == 'success'
+        id: server_export
+        continue-on-error: true
+        env:
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: |
+          export HANEOKA_STORE="$RUNNER_TEMP/linux-site"
+          id="$(node "$RUNNER_TEMP/release.mjs" pack .output .output/deployment/successful-static-deployment.json)"
+          [[ "$id" =~ ^[a-f0-9]{64}$ ]]
+          node "$RUNNER_TEMP/release.mjs" verify "$id" | tee -a "$GITHUB_STEP_SUMMARY"
+          tar --use-compress-program="zstd -T2 -3" -cf "$RUNNER_TEMP/haneoka-linux.tar.zst" -C "$HANEOKA_STORE" "releases/$id"
+          node scripts/build/static-transfer.mjs seal "$RUNNER_TEMP/haneoka-linux.tar.zst"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Save encrypted Linux site
+        if: steps.server_export.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: haneoka-linux-${{ steps.server_export.outputs.id }}
+          path: ${{ runner.temp }}/haneoka-linux.tar.zst.enc
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
