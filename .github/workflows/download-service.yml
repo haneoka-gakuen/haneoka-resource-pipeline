@@ -1,0 +1,66 @@
+name: App downloads and updater
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_worker:
+        description: Deploy the download Worker after syncing the stable release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: haneoka-download-service
+  cancel-in-progress: false
+
+jobs:
+  downloads:
+    if: github.ref == 'refs/heads/main' && vars.PRODUCTION_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    environment: source-read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
+          ref: refs/heads/main
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Record the platform revision
+        run: git rev-parse HEAD | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install locked storage dependencies
+        run: python -m pip install --require-hashes -r scripts/requirements-static-storage.txt
+      - name: Sync the verified stable App release and update feeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: python scripts/publish/app_downloads.py
+      - uses: actions/setup-node@v7
+        if: inputs.deploy_worker
+        with:
+          node-version: 24
+      - name: Check download Worker types
+        if: inputs.deploy_worker
+        run: npm exec --yes --package=typescript@6.0.3 -- tsc -p worker/tsconfig.downloads.json
+      - name: Verify content service compatibility
+        if: inputs.deploy_worker
+        run: |
+          curl --silent --show-error --retry 2 --max-time 30 --head \
+            'https://haneoka.org/api/v1/servers/jp/stories?projection=offline-authorization' > "$RUNNER_TEMP/content-headers"
+          grep -qi '^x-haneoka-content-authorization: v1' "$RUNNER_TEMP/content-headers"
+      - name: Deploy only the download Worker
+        if: inputs.deploy_worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npm exec --yes --package=wrangler@4.111.0 -- wrangler deploy --config wrangler.downloads.jsonc --dry-run
+          npm exec --yes --package=wrangler@4.111.0 -- wrangler deploy --config wrangler.downloads.jsonc
