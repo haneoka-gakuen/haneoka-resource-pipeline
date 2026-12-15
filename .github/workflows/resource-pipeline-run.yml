@@ -179,14 +179,32 @@ jobs:
             !f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$SOURCE_READ_TOKEN"; fi; }; f
         run: git submodule update --init --depth 1 --jobs 2 -- scripts/ingest scripts/extract
       - uses: ./.github/actions/setup-resource-pipeline
+      - name: Start resource API egress proxy
+        continue-on-error: ${{ inputs.server == 'jp' && inputs.audience == 'production' && inputs.no_reuse != true && inputs.source_id == '' && inputs.package_r2_key == '' && inputs.package_source_server == '' }}
+        if: (inputs.api_egress || startsWith(inputs.server, 'jp')) && (env.RESOURCE_API_EGRESS_SUBSCRIPTION != '' || env.JP_VERSION_SUBSCRIPTION != '')
+        uses: ./.github/actions/setup-jp-api-egress
+        with:
+          subscription_url: ${{ env.RESOURCE_API_EGRESS_SUBSCRIPTION || env.JP_VERSION_SUBSCRIPTION }}
+          # Production discovery below can retain the published release if the live source is unavailable.
+          verify_jp_api: ${{ startsWith(inputs.server, 'jp') && inputs.server != 'jp' }}
+          regional_fallback: ${{ inputs.server == 'jp' }}
       - name: Notify collector of the detected publisher version
+        id: publisher
         if: inputs.audience == 'production' && inputs.source_repository == vars.HANEOKA_SOURCE_REPOSITORY && inputs.source_id == '' && inputs.package_r2_key == '' && inputs.package_source_server == '' && (inputs.server == 'jp' || inputs.server == 'intl')
         env:
           COLLECTOR_CLIENT_VERSION_TOKEN: ${{ secrets.collector_client_version_token }}
         run: |
           probe="$RUNNER_TEMP/publisher-package-probe.json"
-          if ! timeout 30s python scripts/acquire_package.py --server "$RESOURCE_SERVER" --probe > "$probe"; then
+          seconds=30
+          if [[ "$RESOURCE_SERVER" == jp ]]; then seconds=120; fi
+          status=0
+          timeout "${seconds}s" python scripts/acquire_package.py --server "$RESOURCE_SERVER" --probe > "$probe" || status=$?
+          if [[ "$status" != 0 ]]; then
             rm -f "$probe"
+            if [[ "$RESOURCE_SERVER" == jp ]]; then
+              if [[ "$status" != 75 && "$status" != 124 ]]; then exit "$status"; fi
+              echo "unavailable=true" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
           version="$(jq -r '.versionName // empty' "$probe")"
@@ -199,16 +217,11 @@ jobs:
               echo "::warning title=Collector version notification failed::$RESOURCE_SERVER $version"
             fi
           fi
-      - name: Start resource API egress proxy
-        if: (inputs.api_egress || startsWith(inputs.server, 'jp')) && (env.RESOURCE_API_EGRESS_SUBSCRIPTION != '' || env.JP_VERSION_SUBSCRIPTION != '')
-        uses: ./.github/actions/setup-jp-api-egress
-        with:
-          subscription_url: ${{ env.RESOURCE_API_EGRESS_SUBSCRIPTION || env.JP_VERSION_SUBSCRIPTION }}
-          # Production discovery below can retain the published release if the live source is unavailable.
-          verify_jp_api: ${{ startsWith(inputs.server, 'jp') && inputs.server != 'jp' }}
-          regional_fallback: ${{ inputs.server == 'jp' }}
       - name: Materialize source input
         id: source_input
+        env:
+          PIPELINE_AUDIENCE: ${{ inputs.audience }}
+          PUBLISHER_UNAVAILABLE: ${{ steps.publisher.outputs.unavailable }}
         run: |
           run_live() {
             local output="$1"
@@ -263,37 +276,54 @@ jobs:
             export RESOURCE_PIPELINE_CONFIG_FILE="$RUNNER_TEMP/resolved-resource-config.json"
             echo "RESOURCE_PIPELINE_CONFIG=" >> "$GITHUB_ENV"
             echo "RESOURCE_PIPELINE_CONFIG_FILE=$RESOURCE_PIPELINE_CONFIG_FILE" >> "$GITHUB_ENV"
-            if [[ -z "$PACKAGE_R2_KEY" && "${{ inputs.no_reuse }}" != "true" ]]; then
-              # Reuse the stored package when the publisher fingerprint is
-              # unchanged; only a real update pays the publisher download.
-              current_json="$(python scripts/pipeline.py --server "$RESOURCE_SERVER" current-package || true)"
-              if [[ -f "$RUNNER_TEMP/publisher-package-probe.json" ]]; then
+            if [[ -z "$PACKAGE_R2_KEY" ]]; then
+              probe_json=""
+              if [[ "$PUBLISHER_UNAVAILABLE" == true ]]; then
+                if [[ "${{ inputs.no_reuse }}" == true ]]; then
+                  echo "Publisher unavailable and package reuse disabled" >&2
+                  exit 1
+                fi
+              elif [[ -s "$RUNNER_TEMP/publisher-package-probe.json" ]]; then
                 probe_json="$(cat "$RUNNER_TEMP/publisher-package-probe.json")"
-              else
-                probe_json="$(python scripts/acquire_package.py --server "$RESOURCE_SERVER" --probe || true)"
+              elif [[ "${{ inputs.no_reuse }}" != true ]]; then
+                status=0
+                probe_json="$(python scripts/acquire_package.py --server "$RESOURCE_SERVER" --probe)" || status=$?
+                if [[ "$RESOURCE_SERVER" == jp && "$status" == 75 ]]; then
+                  PUBLISHER_UNAVAILABLE=true
+                elif [[ "$RESOURCE_SERVER" == jp && "$status" != 0 ]]; then
+                  exit "$status"
+                fi
               fi
-              probe_fp="{}"
               if [[ -n "$probe_json" ]]; then
-                probe_fp="$(printf '%s' "$probe_json" | jq -c 'with_entries(select(.value | type == "string")) | del(.server, .provenance)')"
+                probe_fp="$(jq -c 'with_entries(select(.value | type == "string")) | del(.server, .provenance)' <<< "$probe_json")"
                 export HANEOKA_PACKAGE_FINGERPRINT="$probe_fp"
               fi
+            fi
+            if [[ -z "$PACKAGE_R2_KEY" && "${{ inputs.no_reuse }}" != true ]]; then
               reuse_key=""
-              if [[ -n "$current_json" && -n "$probe_json" ]]; then
-                reuse_key="$(printf '%s' "$current_json" | jq -r --arg fp "$probe_fp" '
-                  . as $c | ($fp | fromjson) as $p |
-                  select($c.available == true) |
-                  (if (($c.publisher // {}) | length) > 0 then
-                     ($c.publisher == $p)
+              if [[ "$PUBLISHER_UNAVAILABLE" == true ]]; then
+                [[ "$RESOURCE_SERVER" == jp && "$PIPELINE_AUDIENCE" == production ]]
+                current_json="$(python scripts/pipeline.py --server jp current-package --verify-object)"
+                reuse_key="$(jq -er 'select(.available and .server == "jp" and (.versionCode | length > 0)) | .casKey | select(length > 0)' <<< "$current_json")"
+                export HANEOKA_PACKAGE_FINGERPRINT="$(jq -c .publisher <<< "$current_json")"
+                echo "::warning title=JP package mirror unavailable::Reusing the verified published JP package and checking live resources"
+                echo "JP package lookup unavailable. Reusing the verified published package for live catalog and Master checks." >> "$GITHUB_STEP_SUMMARY"
+              elif [[ -n "$probe_json" ]]; then
+                current_json="$(python scripts/pipeline.py --server "$RESOURCE_SERVER" current-package || true)"
+                reuse_key="$(jq -r --argjson p "$probe_fp" '
+                  select(.available == true) |
+                  (if ((.publisher // {}) | length) > 0 then
+                     .publisher == $p
                    else
                      (($p.versionCode // "") != "" or ($p.versionName // "") != "") and
-                     (($p.versionCode // "") == "" or $c.versionCode == "" or $p.versionCode == $c.versionCode) and
-                     (($p.versionName // "") == "" or $c.versionName == "" or $p.versionName == $c.versionName)
-                   end) |
-                  select(.) | $c.casKey
-                ' || true)"
+                     (($p.versionCode // "") == "" or .versionCode == "" or $p.versionCode == .versionCode) and
+                     (($p.versionName // "") == "" or .versionName == "" or $p.versionName == .versionName)
+                   end) as $same |
+                  select($same) | .casKey
+                ' <<< "$current_json")"
               fi
               if [[ -n "$reuse_key" ]]; then
-                echo "Publisher package unchanged; reusing R2 package $reuse_key"
+                echo "Reusing published R2 package for $RESOURCE_SERVER"
                 PACKAGE_R2_KEY="$reuse_key"
                 # With the package unchanged, fresh catalogs and Master data
                 # decide the source identity without transferring the package.
@@ -301,7 +331,9 @@ jobs:
                 identity_status=0
                 run_live "$RUNNER_TEMP/live-identity.json" \
                   timeout --kill-after=10s 5m python scripts/pipeline.py --server "$RESOURCE_SERVER" \
-                  --defer-unavailable probe-identity || identity_status=$?
+                  --defer-unavailable probe-identity \
+                  --package-sha "$(jq -er .sha256 <<< "$current_json")" \
+                  --version-code "$(jq -r .versionCode <<< "$current_json")" || identity_status=$?
                 if [[ "$identity_status" == 0 ]]; then
                   identity_json="$(cat "$RUNNER_TEMP/live-identity.json")"
                 elif [[ "$(python -m core.config --server "$RESOURCE_SERVER" --field has-master)" == "true" ]]; then
