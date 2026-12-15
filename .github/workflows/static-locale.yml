@@ -133,6 +133,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
           submodules: recursive
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: submodule.fetchJobs
+          GIT_CONFIG_VALUE_0: "8"
       - run: corepack enable
         if: steps.checkpoint.outputs.complete == ''
       - uses: actions/setup-node@v7
@@ -303,6 +307,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
           submodules: recursive
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: submodule.fetchJobs
+          GIT_CONFIG_VALUE_0: "8"
       - name: Finalize on the fallback runner
         if: steps.checkpoint.outputs.complete != 'true'
         uses: ./.github/actions/finalize-static-locale

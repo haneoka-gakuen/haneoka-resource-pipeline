@@ -846,6 +846,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
           submodules: recursive
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: submodule.fetchJobs
+          GIT_CONFIG_VALUE_0: "8"
       - name: Reclaim unused hosted-runner SDK space
         run: |
           # This job uses Node, Python and FFmpeg. The preinstalled Android,
