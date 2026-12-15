@@ -253,6 +253,35 @@ jobs:
             fi
             return "$status"
           }
+          current_source=""
+          probed_source=""
+          check_source() {
+            local probe="$1" cached="$2" wanted_build current_fingerprint
+            probed_source="$(jq -er .sourceId "$probe")"
+            wanted_build="$(python scripts/pipeline.py --server "$RESOURCE_SERVER" build-id \
+              --source "$probed_source" | jq -er .buildId)"
+            if ! aws s3 cp "s3://$PIPELINE_STAGE_BUCKET/servers/$RESOURCE_SERVER/current.json" \
+              "$RUNNER_TEMP/current-pointer.json" --region auto --no-progress \
+              --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" 2>/dev/null; then
+              return 0
+            fi
+            current_source="$(jq -er .sourceId "$RUNNER_TEMP/current-pointer.json")"
+            if [[ "$current_source" != "$probed_source" ]]; then return 0; fi
+            current_fingerprint="$(jq -r '.pipelineFingerprint // empty' "$RUNNER_TEMP/current-pointer.json")"
+            if [[ "$current_fingerprint" == "${wanted_build: -16}" && "${{ inputs.force }}" != true ]]; then
+              echo "Source and pipeline fingerprint unchanged; skipping this build"
+              cp "$probe" "$RUNNER_TEMP/source.json"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$cached" == true ]]; then
+              echo "Reusing the immutable source for the requested derivative build"
+              python scripts/pipeline.py --server "$RESOURCE_SERVER" fetch-source \
+                --source "$probed_source" --role package --role master-manifest --role master-data \
+                > "$RUNNER_TEMP/source.json"
+              exit 0
+            fi
+          }
           if [[ -n "$RESUME_STAGE_RUN_ID" ]]; then
             if [[ ! "$RESUME_STAGE_RUN_ID" =~ ^[1-9][0-9]*$ || -z "$SOURCE_ID_INPUT" || "${{ inputs.no_reuse }}" == "true" ]]; then
               echo "Resuming stages requires a numeric run id, explicit source_id, and reuse enabled" >&2
@@ -327,7 +356,6 @@ jobs:
                 PACKAGE_R2_KEY="$reuse_key"
                 # With the package unchanged, fresh catalogs and Master data
                 # decide the source identity without transferring the package.
-                identity_json=""
                 identity_status=0
                 run_live "$RUNNER_TEMP/live-identity.json" \
                   timeout --kill-after=10s 5m python scripts/pipeline.py --server "$RESOURCE_SERVER" \
@@ -335,33 +363,9 @@ jobs:
                   --package-sha "$(jq -er .sha256 <<< "$current_json")" \
                   --version-code "$(jq -r .versionCode <<< "$current_json")" || identity_status=$?
                 if [[ "$identity_status" == 0 ]]; then
-                  identity_json="$(cat "$RUNNER_TEMP/live-identity.json")"
+                  check_source "$RUNNER_TEMP/live-identity.json" true
                 elif [[ "$(python -m core.config --server "$RESOURCE_SERVER" --field has-master)" == "true" ]]; then
                   exit "$identity_status"
-                fi
-                if [[ -n "$identity_json" ]]; then
-                  probed_source="$(printf '%s' "$identity_json" | jq -r .sourceId)"
-                  wanted_build="$(python scripts/pipeline.py --server "$RESOURCE_SERVER" build-id --source "$probed_source" | jq -r .buildId)"
-                  wanted_fingerprint="${wanted_build: -16}"
-                  stage_endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
-                  if aws s3 cp                       "s3://$PIPELINE_STAGE_BUCKET/servers/$RESOURCE_SERVER/current.json"                       "$RUNNER_TEMP/current-pointer.json"                       --endpoint-url "$stage_endpoint" --region auto --no-progress 2>/dev/null; then
-                    current_source="$(jq -r .sourceId "$RUNNER_TEMP/current-pointer.json")"
-                    current_fingerprint="$(jq -r '.pipelineFingerprint // empty' "$RUNNER_TEMP/current-pointer.json")"
-                    if [[ "$current_source" == "$probed_source" && "$current_fingerprint" == "$wanted_fingerprint" && "${{ inputs.force }}" != "true" ]]; then
-                      echo "Source identity unchanged without any package transfer; skipping this build"
-                      printf '%s\n' "$identity_json" > "$RUNNER_TEMP/source-probe.json"
-                      cp "$RUNNER_TEMP/source-probe.json" "$RUNNER_TEMP/source.json"
-                      echo "skip=true" >> "$GITHUB_OUTPUT"
-                      exit 0
-                    fi
-                    if [[ "$current_source" == "$probed_source" ]]; then
-                      echo "Reusing the immutable source for the requested derivative build"
-                      python scripts/pipeline.py --server "$RESOURCE_SERVER" fetch-source \
-                        --source "$probed_source" --role package --role master-manifest --role master-data \
-                        > "$RUNNER_TEMP/source.json"
-                      exit 0
-                    fi
-                  fi
                 fi
               fi
             fi
@@ -393,41 +397,18 @@ jobs:
               python scripts/pipeline.py --server "$RESOURCE_SERVER" fetch-package \
                 --key "$PACKAGE_R2_KEY" --output "$RUNNER_TEMP/package-input"
             fi
-            run_live "$RUNNER_TEMP/source-probe.json" \
-              timeout --kill-after=10s 10m python scripts/pipeline.py --server "$RESOURCE_SERVER" \
-              --defer-unavailable probe-source --input "$RUNNER_TEMP/package-input"
-            probed_source="$(jq -r .sourceId "$RUNNER_TEMP/source-probe.json")"
-            wanted_build="$(python scripts/pipeline.py --server "$RESOURCE_SERVER" build-id \
-              --source "$probed_source" | jq -r .buildId)"
-            wanted_fingerprint="${wanted_build: -16}"
-            if aws s3 cp \
-              "s3://$PIPELINE_STAGE_BUCKET/servers/$RESOURCE_SERVER/current.json" \
-              "$RUNNER_TEMP/current-pointer.json" \
-              --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" \
-              --region auto --no-progress 2>/dev/null; then
-              current_source="$(jq -r .sourceId "$RUNNER_TEMP/current-pointer.json")"
-              current_fingerprint="$(jq -r '.pipelineFingerprint // empty' "$RUNNER_TEMP/current-pointer.json")"
-              if [[ "$current_source" == "$probed_source" && "$current_fingerprint" == "$wanted_fingerprint" && "${{ inputs.force }}" != "true" ]]; then
-                echo "Source and pipeline fingerprint are unchanged; skipping this build"
-                cp "$RUNNER_TEMP/source-probe.json" "$RUNNER_TEMP/source.json"
-                echo "skip=true" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
+            # A verified package CAS hit has already probed the live catalog and Master.
+            # Ingestion still resolves and validates the inputs it actually publishes.
+            if [[ -z "$probed_source" ]]; then
+              run_live "$RUNNER_TEMP/source-probe.json" \
+                timeout --kill-after=10s 10m python scripts/pipeline.py --server "$RESOURCE_SERVER" \
+                --defer-unavailable probe-source --input "$RUNNER_TEMP/package-input"
+              check_source "$RUNNER_TEMP/source-probe.json" false
             fi
-            # Prefer the live CDN catalog; fall back to the package's embedded
-            # assets/aa/catalog.bin only when the remote ingest cannot resolve one.
-            ingest_extra=(--reuse)
-            if [[ "${{ inputs.no_reuse }}" == "true" ]]; then ingest_extra=(); fi
-            endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
-            current_source_id=""
-            if aws s3 cp "s3://$PIPELINE_STAGE_BUCKET/servers/$RESOURCE_SERVER/current.json" \
-                "$RUNNER_TEMP/current-pointer.json" --endpoint-url "$endpoint" --region auto --no-progress 2>/dev/null; then
-              current_source_id="$(jq -r '.sourceId // empty' "$RUNNER_TEMP/current-pointer.json")"
-              if [[ -n "$current_source_id" && "${{ inputs.no_reuse }}" != "true" ]]; then
-                # Delta ingestion: adopt unchanged bundle records from the
-                # current source without transferring any bytes.
-                ingest_extra+=(--base-source "$current_source_id")
-              fi
+            ingest_extra=()
+            if [[ "${{ inputs.no_reuse }}" != true ]]; then
+              ingest_extra+=(--reuse)
+              if [[ -n "$current_source" ]]; then ingest_extra+=(--base-source "$current_source"); fi
             fi
             if ! run_live "$RUNNER_TEMP/source.json" \
               python scripts/pipeline.py --server "$RESOURCE_SERVER" --defer-unavailable ingest \

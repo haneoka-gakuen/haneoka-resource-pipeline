@@ -92,7 +92,7 @@ jobs:
     permissions:
       contents: read
     env:
-      NODE_OPTIONS: --max-old-space-size=5120
+      NODE_OPTIONS: --max-old-space-size=7168
       STATIC_PAGE_GROUPS: ${{ inputs.page_groups }}
       STATIC_RESOURCE_SERVERS: ${{ inputs.resource_servers }}
       STATIC_CATALOG_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CONTENT_BUILD_TOKEN || '' }}
@@ -670,7 +670,32 @@ jobs:
         env:
           STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
         run: node scripts/build/static-transfer.mjs open .output/static-parts/*/static-part.tar.zst.enc
+      - name: Preupload each locale after its complete manifest is verified
+        if: inputs.production_publish && !inputs.publication_dry_run
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          verified=.output/static-merged/verified-parts
+          [[ ! -e .output/static-merged ]]
+          for locale in en ja ko zh-CN zh-TW; do
+            (
+              part="$verified/$locale.json"
+              for attempt in $(seq 1 450); do
+                [[ ! -f .output/document-preupload.stop ]] || exit 0
+                [[ ! -f "$part" ]] || break
+                sleep 2
+              done
+              [[ -f "$part" ]] || exit 0
+              set +e
+              timeout --kill-after=5s 350s node scripts/deploy/preupload-assets.mjs \
+                --documents-only --part "$part" --public-root "$verified/public" --budget-seconds 320
+              echo "$?" > ".output/document-preupload-$locale.status"
+            ) > ".output/document-preupload-$locale.log" 2>&1 < /dev/null &
+          done
       - name: Verify every document, common asset and search language
+        env:
+          STATIC_MERGE_DOCUMENTS: ${{ inputs.production_publish && !inputs.publication_dry_run && '1' || '0' }}
         run: |
           node scripts/build/static-build-shards.mjs merge --plan .output/static-shard-plan.json --parts .output/static-parts --inputs .output/static-merge-inputs/manifest.json --output .output/static-merged --consume-parts --archived-parts
           rm -rf .output/public .output/static-documents
@@ -681,7 +706,7 @@ jobs:
             test -s ".output/public/embed/${entry}.js"
           done
           test -s .output/public/embed/manifest.json
-      - name: Start verified document and content pack uploads
+      - name: Start immutable content pack upload
         if: inputs.production_publish && !inputs.publication_dry_run
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -692,16 +717,6 @@ jobs:
             timeout --kill-after=5s 210s node scripts/deploy/preupload-assets.mjs --publication .output/static-documents/publication.json
             echo "$?" > .output/pack-preupload.status
           ) > .output/pack-preupload.log 2>&1 &
-          for part in .output/static-merged/verified-parts/*.json; do
-            [[ -f "$part" ]] || continue
-            locale="$(basename "$part" .json)"
-            (
-              set +e
-              timeout --kill-after=5s 165s node scripts/deploy/preupload-assets.mjs \
-                --documents-only --part "$part" --public-root .output/public --budget-seconds 140
-              echo "$?" > ".output/document-preupload-$locale.status"
-            ) > ".output/document-preupload-$locale.log" 2>&1 < /dev/null &
-          done
       - name: Verify complete immutable asset documents
         run: node scripts/build/publish-static-documents.mjs
       - name: Check resource pipeline
@@ -735,6 +750,7 @@ jobs:
             sleep 1
           done
           if [[ -f .output/pack-preupload.log ]]; then cat .output/pack-preupload.log; fi
+          touch .output/document-preupload.stop
           for log in .output/document-preupload-*.log; do
             [[ -f "$log" ]] || continue
             cat "$log"
