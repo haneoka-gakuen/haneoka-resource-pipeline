@@ -116,11 +116,20 @@ jobs:
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 0
           persist-credentials: false
-          submodules: recursive
+      - name: Fetch pinned components once
         env:
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
           GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: submodule.fetchJobs
-          GIT_CONFIG_VALUE_0: "8"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: >-
+            !f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$SOURCE_READ_TOKEN"; fi; }; f
+        run: |
+          for attempt in 1 2 3; do
+            if git submodule update --init --recursive --depth 1 --jobs 4; then exit 0; fi
+            if (( attempt == 3 )); then exit 1; fi
+            sleep $((attempt * 5))
+          done
       - run: corepack enable
       - uses: actions/setup-node@v7
         with:
@@ -459,12 +468,36 @@ jobs:
           node scripts/build/static-build-inputs.mjs pack-merge --manifest .output/static-frozen-inputs/manifest.json --output .output/static-merge-inputs
           tar --use-compress-program="zstd -T2 -3" -cf .output/static-merge-inputs.tar.zst -C .output static-merge-inputs static-shard-plan.json
           node --input-type=module -e 'import fs from "node:fs";const result=JSON.parse(fs.readFileSync(".output/static-freeze-result.json"));fs.appendFileSync(process.env.GITHUB_OUTPUT,`inputs_sha=${result.sha256}\nartifact=static-inputs-${process.env.GITHUB_SHA}-${process.env.GITHUB_RUN_ID}-${result.sha256}\nmerge_artifact=static-merge-inputs-${process.env.GITHUB_SHA}-${process.env.GITHUB_RUN_ID}-${result.sha256}\n`);'
+      - name: Snapshot only the pinned commits without runner credentials or working files
+        run: |
+          export SOURCE_MODULES="$(git rev-parse --absolute-git-dir)/modules"
+          export LOCKED_MODULES="$RUNNER_TEMP/locked/modules"
+          git submodule foreach --quiet --recursive '
+            set -eu
+            path=$(git rev-parse --absolute-git-dir)
+            case "$path" in "$SOURCE_MODULES"/*) ;; *) exit 1 ;; esac
+            target="$LOCKED_MODULES/${path#"$SOURCE_MODULES/"}"
+            unset GIT_DIR GIT_WORK_TREE
+            GIT_ALLOW_PROTOCOL=file git clone --quiet --bare --no-local --template= --no-tags --depth 1 "$PWD" "$target"
+            git -C "$target" remote remove origin
+            test "$(git -C "$target" rev-parse HEAD)" = "$sha1"
+            git -C "$target" config core.bare false
+          '
+          tar --use-compress-program="zstd -T2 -1" -cf .output/static-submodules.tar.zst -C "$RUNNER_TEMP/locked" modules
       - name: Seal shared inputs for transfer
         env:
           STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
         run: |
           tar --use-compress-program="zstd -T2 -3" -cf .output/static-inputs.tar.zst -C .output static-frozen-inputs static-shard-plan.json
-          node scripts/build/static-transfer.mjs seal .output/static-inputs.tar.zst .output/static-merge-inputs.tar.zst
+          node scripts/build/static-transfer.mjs seal .output/static-inputs.tar.zst .output/static-merge-inputs.tar.zst .output/static-submodules.tar.zst
+      - uses: actions/upload-artifact@v7
+        with:
+          name: static-submodules-${{ steps.freeze.outputs.inputs_sha }}
+          path: .output/static-submodules.tar.zst.enc
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.freeze.outputs.artifact }}
@@ -626,11 +659,18 @@ jobs:
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 0
           persist-credentials: false
-          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: static-submodules-${{ needs.prepare.outputs.inputs_sha }}
+          path: ${{ runner.temp }}
+      - name: Restore pinned components offline
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: submodule.fetchJobs
-          GIT_CONFIG_VALUE_0: "8"
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: |
+          node scripts/build/static-transfer.mjs open "$RUNNER_TEMP/static-submodules.tar.zst.enc"
+          unset STATIC_ARTIFACT_KEY
+          tar --zstd -xf "$RUNNER_TEMP/static-submodules.tar.zst" -C "$(git rev-parse --absolute-git-dir)" modules
+          GIT_ALLOW_PROTOCOL= git submodule update --init --recursive --no-fetch
       - name: Reclaim large unused runner files
         run: |
           df -h /

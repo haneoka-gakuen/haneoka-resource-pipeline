@@ -132,11 +132,20 @@ jobs:
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
           persist-credentials: false
-          submodules: recursive
+      - uses: actions/download-artifact@v8
+        if: steps.checkpoint.outputs.complete == ''
+        with:
+          name: static-submodules-${{ inputs.inputs_sha }}
+          path: ${{ runner.temp }}
+      - name: Restore pinned components offline
+        if: steps.checkpoint.outputs.complete == ''
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: submodule.fetchJobs
-          GIT_CONFIG_VALUE_0: "8"
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: &restore-submodules |
+          node scripts/build/static-transfer.mjs open "$RUNNER_TEMP/static-submodules.tar.zst.enc"
+          unset STATIC_ARTIFACT_KEY
+          tar --zstd -xf "$RUNNER_TEMP/static-submodules.tar.zst" -C "$(git rev-parse --absolute-git-dir)" modules
+          GIT_ALLOW_PROTOCOL= git submodule update --init --recursive --no-fetch
       - run: corepack enable
         if: steps.checkpoint.outputs.complete == ''
       - uses: actions/setup-node@v7
@@ -306,11 +315,16 @@ jobs:
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           fetch-depth: 2
           persist-credentials: false
-          submodules: recursive
+      - uses: actions/download-artifact@v8
+        if: steps.checkpoint.outputs.complete != 'true'
+        with:
+          name: static-submodules-${{ inputs.inputs_sha }}
+          path: ${{ runner.temp }}
+      - name: Restore pinned components offline
+        if: steps.checkpoint.outputs.complete != 'true'
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: submodule.fetchJobs
-          GIT_CONFIG_VALUE_0: "8"
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: *restore-submodules
       - name: Finalize on the fallback runner
         if: steps.checkpoint.outputs.complete != 'true'
         uses: ./.github/actions/finalize-static-locale
