@@ -14,15 +14,14 @@ permissions:
   contents: read
 
 jobs:
-  engine:
-    if: github.ref == 'refs/heads/main' && (inputs.operation == 'verify' || vars.PRODUCTION_ENABLED == 'true')
+  build:
+    if: github.ref == 'refs/heads/main' && inputs.operation != 'rollback' && (inputs.operation == 'verify' || vars.PRODUCTION_ENABLED == 'true')
     runs-on: ubuntu-24.04
     environment: source-read
     timeout-minutes: 20
-    concurrency:
-      group: ${{ inputs.operation == 'verify' && format('verify-engine-{0}', github.run_id) || 'cloudflare-production-publish' }}
-      cancel-in-progress: false
-      queue: max
+    outputs:
+      source: ${{ steps.pin.outputs.source }}
+      engine: ${{ steps.pin.outputs.engine }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -31,14 +30,13 @@ jobs:
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
           sparse-checkout: |
-            scripts/deploy
             scripts/build
             .dependencies
       - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Resolve the pinned engine
-        if: inputs.operation != 'rollback'
+        id: pin
         env:
           SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
@@ -51,13 +49,99 @@ jobs:
           git submodule update --init --depth 1 -- "$engine"
           pin=$(git rev-parse "HEAD:$engine")
           [[ "$(git -C "$engine" rev-parse HEAD)" == "$pin" ]]
+          echo "source=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "engine=$pin" >> "$GITHUB_OUTPUT"
           printf 'Website `%s`\n\nEngine `%s`\n' "$(git rev-parse HEAD)" "$pin" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check skills and compile the browser engine
-        if: inputs.operation != 'rollback'
+      - name: Resolve the website compiler cache key
+        id: compiler
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo test --locked --manifest-path .dependencies/ournotes-team-builder/Cargo.toml --lib --test contextual_actual --test contextual_skills
-          node scripts/build/team-builder-engine.mjs
+          echo "key=$(node scripts/build/package-build-cache.mjs key team-engine)" >> "$GITHUB_OUTPUT"
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
+        id: cache
+        with:
+          operation: restore
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
+          path: |
+            .output/compiled-packages/team-engine.json
+            src/lib/team-builder/engine/generated/team-engine.wasm
+          key: compiled-team-engine-v1-${{ runner.os }}-${{ steps.compiler.outputs.key }}
+      - name: Check skills and compile the browser engine
+        run: |
+          CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked --manifest-path .dependencies/ournotes-team-builder/Cargo.toml \
+            --lib --test contextual_actual --test contextual_skills --test contextual_gekiso &
+          checks=$!
+          if ! node scripts/build/package-build-cache.mjs verify team-engine; then
+            node scripts/build/team-builder-engine.mjs
+            node scripts/build/package-build-cache.mjs record team-engine
+          fi
+          wait "$checks"
+      - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          operation: save
+          artifact-key: ${{ secrets.STATIC_ARTIFACT_KEY }}
+          path: |
+            .output/compiled-packages/team-engine.json
+            src/lib/team-builder/engine/generated/team-engine.wasm
+          key: compiled-team-engine-v1-${{ runner.os }}-${{ steps.compiler.outputs.key }}
+      - name: Seal the checked binary
+        env:
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+        run: |
+          tar --zstd -cf "$RUNNER_TEMP/team-engine.tar.zst" src/lib/team-builder/engine/generated/team-engine.wasm
+          node scripts/build/static-transfer.mjs seal "$RUNNER_TEMP/team-engine.tar.zst"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checked-team-engine
+          path: ${{ runner.temp }}/team-engine.tar.zst.enc
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: build
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (inputs.operation == 'verify' || vars.PRODUCTION_ENABLED == 'true') &&
+      (needs.build.result == 'success' || inputs.operation == 'rollback')
+    runs-on: ubuntu-24.04
+    environment: source-read
+    timeout-minutes: 8
+    concurrency:
+      group: ${{ inputs.operation == 'verify' && format('verify-engine-{0}', github.run_id) || 'cloudflare-production-publish' }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
+          ref: ${{ needs.build.outputs.source || 'refs/heads/main' }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/deploy
+            scripts/build
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        if: inputs.operation != 'rollback'
+        with:
+          name: checked-team-engine
+          path: ${{ runner.temp }}
+      - name: Verify the sealed binary and current pin
+        if: inputs.operation != 'rollback'
+        env:
+          STATIC_ARTIFACT_KEY: ${{ secrets.STATIC_ARTIFACT_KEY }}
+          SOURCE: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          ENGINE: ${{ needs.build.outputs.engine }}
+        run: |
+          node scripts/build/static-transfer.mjs open "$RUNNER_TEMP/team-engine.tar.zst.enc"
+          tar --zstd -xf "$RUNNER_TEMP/team-engine.tar.zst" src/lib/team-builder/engine/generated/team-engine.wasm
+          current=$(gh api "repos/$SOURCE/contents/.dependencies/ournotes-team-builder?ref=main" --jq .sha)
+          [[ "$current" == "$ENGINE" ]] || { echo "::error::The website now pins another engine"; exit 1; }
       - name: Verify against the published site
         if: inputs.operation == 'verify'
         run: node scripts/deploy/team-engine.mjs verify
