@@ -52,11 +52,14 @@ jobs:
           echo "source=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "engine=$pin" >> "$GITHUB_OUTPUT"
           printf 'Website `%s`\n\nEngine `%s`\n' "$(git rev-parse HEAD)" "$pin" >> "$GITHUB_STEP_SUMMARY"
+      # Match the website's stable toolchain, not the runner image's bundled compiler.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
       - name: Resolve the website compiler cache key
         id: compiler
-        run: |
-          rustup target add wasm32-unknown-unknown
-          echo "key=$(node scripts/build/package-build-cache.mjs key team-engine)" >> "$GITHUB_OUTPUT"
+        run: echo "key=$(node scripts/build/package-build-cache.mjs key team-engine)" >> "$GITHUB_OUTPUT"
       - uses: haneoka-gakuen/haneoka-resource-pipeline/.github/actions/private-cache@4ad0c32b0f488d87a0a23deccefdcb12a4918f1b
         id: cache
         with:
