@@ -1,0 +1,73 @@
+name: Publish team engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        description: Verify the pinned engine, publish it, or restore the bundled version
+        options: [verify, deploy, rollback]
+        default: verify
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    if: github.ref == 'refs/heads/main' && (inputs.operation == 'verify' || vars.PRODUCTION_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    environment: source-read
+    timeout-minutes: 20
+    concurrency:
+      group: ${{ inputs.operation == 'verify' && format('verify-engine-{0}', github.run_id) || 'cloudflare-production-publish' }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
+          ref: refs/heads/main
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/deploy
+            scripts/build
+            .dependencies
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Resolve the pinned engine
+        if: inputs.operation != 'rollback'
+        env:
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: >-
+            !f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$SOURCE_READ_TOKEN"; fi; }; f
+        run: |
+          engine=.dependencies/ournotes-team-builder
+          git submodule update --init --depth 1 -- "$engine"
+          pin=$(git rev-parse "HEAD:$engine")
+          [[ "$(git -C "$engine" rev-parse HEAD)" == "$pin" ]]
+          printf 'Website `%s`\n\nEngine `%s`\n' "$(git rev-parse HEAD)" "$pin" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check skills and compile the browser engine
+        if: inputs.operation != 'rollback'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo test --locked --manifest-path .dependencies/ournotes-team-builder/Cargo.toml --lib --test contextual_actual --test contextual_skills
+          node scripts/build/team-builder-engine.mjs
+      - name: Verify against the published site
+        if: inputs.operation == 'verify'
+        run: node scripts/deploy/team-engine.mjs verify
+      - name: Publish or restore the engine and verify the served bytes
+        if: inputs.operation == 'deploy' || inputs.operation == 'rollback'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          OPERATION: ${{ inputs.operation }}
+        run: node scripts/deploy/team-engine.mjs "$OPERATION"
