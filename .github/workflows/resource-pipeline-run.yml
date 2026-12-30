@@ -858,6 +858,13 @@ jobs:
         # time, so the release job needs the workspace dependency tree
         # (esbuild + the converter), the same way sonolus.yml sets it up.
         run: pnpm install --frozen-lockfile
+      - name: Build and resolve team calculator dependencies
+        # Both projections run before a frontend build is guaranteed to
+        # exist. Bundle the team data entry as song_reference_request does.
+        run: |
+          pnpm --filter @haneoka/game-data-exporter --fail-if-no-match run build
+          pnpm exec esbuild src/lib/team-builder/data/response.ts \
+            --bundle --platform=node --format=cjs --log-level=warning > /dev/null
       - uses: ./.github/actions/setup-resource-pipeline
       - name: Finish SDK space reclamation before restoring large stages
         if: needs.prepare.outputs.delta != 'true'
@@ -1281,10 +1288,11 @@ jobs:
           if [[ -f "$RUNNER_TEMP/gameplay.log" ]]; then
             cat "$RUNNER_TEMP/gameplay.log"
             if [[ -f "$RUNNER_TEMP/gameplay.status" && "$(cat "$RUNNER_TEMP/gameplay.status")" != 0 ]]; then
-              echo "::warning::Early calculation projection failed. The complete release will supply the calculator."
+              echo "::warning::Early calculation projection failed. The release step will retry it."
             fi
           fi
       - name: Prepare the pinned team calculator before switching current
+        id: team_data
         continue-on-error: true
         run: >-
           python scripts/pipeline.py --server "$RESOURCE_SERVER" publish-team-data
@@ -1345,13 +1353,18 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          TEAM_DATA_OUTCOME: ${{ steps.team_data.outcome }}
         run: |
+          if [[ "$TEAM_DATA_OUTCOME" == failure ]]; then
+            echo "::warning::Failed to prepare team data for $RESOURCE_SERVER. Check the publish-team-data step."
+            printf '**%s** failed to prepare team data. The Worker will attempt generation on demand.\n\n' "$RESOURCE_SERVER" >> "$GITHUB_STEP_SUMMARY"
+          fi
           start="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)"
           epoch="$(date -d "$start" +%s)"
           report() {
             [[ -f "$2" ]] || return 0
             elapsed=$(( $(stat -c %Y "$2") - epoch ))
-            printf '%s · %s · %dm %02ds\n\n' "$RESOURCE_SERVER" "$1" "$((elapsed/60))" "$((elapsed%60))" >> "$GITHUB_STEP_SUMMARY"
+            printf '**%s** %s %dm %02ds\n\n' "$RESOURCE_SERVER" "$1" "$((elapsed/60))" "$((elapsed%60))" >> "$GITHUB_STEP_SUMMARY"
           }
           report "Calculator" ".output/gameplay/$RESOURCE_SERVER.json"
           if [[ -f "$RUNNER_TEMP/priority.status" && "$(cat "$RUNNER_TEMP/priority.status")" == 0 ]]; then
