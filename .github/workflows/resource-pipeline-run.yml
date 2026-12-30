@@ -858,6 +858,10 @@ jobs:
         # time, so the release job needs the workspace dependency tree
         # (esbuild + the converter), the same way sonolus.yml sets it up.
         run: pnpm install --frozen-lockfile
+      - name: Build game data exporter for the team calculator
+        run: |
+          pnpm --filter @haneoka/game-data-exporter --fail-if-no-match run build
+          node --input-type=module -e 'import { integer } from "@haneoka/game-data-exporter"; if (typeof integer !== "function") throw new Error("Missing integer export")'
       - uses: ./.github/actions/setup-resource-pipeline
       - name: Finish SDK space reclamation before restoring large stages
         if: needs.prepare.outputs.delta != 'true'
