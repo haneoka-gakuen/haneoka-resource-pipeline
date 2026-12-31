@@ -61,6 +61,29 @@ jobs:
           cp server/collector-host/Dockerfile "$RUNNER_TEMP/collector/host/"
           npx --yes esbuild@0.21.5 server/collector-host/src/main.ts --bundle --platform=node --format=esm --target=node24 \
             --alias:@cloudflare/containers=./server/collector-host/src/containers.ts --outfile="$RUNNER_TEMP/collector/host/main.mjs"
+      - name: Record pinned collector artifact identity
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, os, pathlib, re, subprocess
+          def git(*args):
+              return subprocess.check_output(("git", *args), text=True).strip()
+          def pin(path):
+              actual = git("-C", path, "rev-parse", "HEAD")
+              assert actual == git("rev-parse", "HEAD:" + path) and re.fullmatch("[0-9a-f]{40}", actual)
+              return actual
+          source = git("rev-parse", "HEAD")
+          assert source == os.environ["SOURCE_SHA"] and re.fullmatch("[0-9a-f]{40}", source)
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "collector"
+          def digest(path):
+              with (root / path).open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+          release = {"schema": 1, "platform": source, "collector": pin("server/ranking-collector-official"),
+                     "host": pin("server/collector-host"), "bundleSha256": digest("host/main.mjs"),
+                     "collectorSha256": digest("cloud.py"), "composeSha256": digest("deploy/compose.yaml")}
+          (root / "release.json").write_text(json.dumps(release, sort_keys=True) + "\n")
+          PYTHON
       - name: Deploy to the collector host
         env:
           KEY: ${{ secrets.COLLECTOR_DEPLOY_KEY }}
