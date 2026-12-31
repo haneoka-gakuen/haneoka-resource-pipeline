@@ -79,7 +79,18 @@ jobs:
           def digest(path):
               with (root / path).open("rb") as stream:
                   return hashlib.file_digest(stream, "sha256").hexdigest()
-          release = {"schema": 1, "platform": source, "collector": pin("server/ranking-collector-official"),
+          # Match tar's exclusions. Record the complete source tree, including both
+          # Dockerfiles, dependency locks, descriptors and every scheduler module.
+          files = {}
+          for path in root.rglob("*"):
+              relative = path.relative_to(root)
+              if ".git" in relative.parts or "__pycache__" in relative.parts:
+                  continue
+              if path.is_symlink() or relative.as_posix() == "release.json":
+                  raise ValueError("unexpected source entry")
+              if path.is_file():
+                  files[relative.as_posix()] = digest(relative)
+          release = {"schema": 2, "files": files, "platform": source, "collector": pin("server/ranking-collector-official"),
                      "host": pin("server/collector-host"), "bundleSha256": digest("host/main.mjs"),
                      "collectorSha256": digest("cloud.py"), "composeSha256": digest("deploy/compose.yaml")}
           (root / "release.json").write_text(json.dumps(release, sort_keys=True) + "\n")
