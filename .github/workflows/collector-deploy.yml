@@ -61,6 +61,42 @@ jobs:
           cp server/collector-host/Dockerfile "$RUNNER_TEMP/collector/host/"
           npx --yes esbuild@0.21.5 server/collector-host/src/main.ts --bundle --platform=node --format=esm --target=node24 \
             --alias:@cloudflare/containers=./server/collector-host/src/containers.ts --outfile="$RUNNER_TEMP/collector/host/main.mjs"
+      - name: Record pinned collector artifact identity
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, os, pathlib, re, subprocess
+          def git(*args):
+              return subprocess.check_output(("git", *args), text=True).strip()
+          def pin(path):
+              actual = git("-C", path, "rev-parse", "HEAD")
+              if actual != git("rev-parse", "HEAD:" + path) or not re.fullmatch("[0-9a-f]{40}", actual):
+                  raise ValueError("collector component revision does not match the platform pin")
+              return actual
+          source = git("rev-parse", "HEAD")
+          if source != os.environ["SOURCE_SHA"] or not re.fullmatch("[0-9a-f]{40}", source):
+              raise ValueError("platform revision does not match the requested source")
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "collector"
+          def digest(path):
+              with (root / path).open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+          # Match tar's exclusions. Record the complete source tree, including both
+          # Dockerfiles, dependency locks, descriptors and every scheduler module.
+          files = {}
+          for path in root.rglob("*"):
+              relative = path.relative_to(root)
+              if ".git" in relative.parts or "__pycache__" in relative.parts:
+                  continue
+              if path.is_symlink() or relative.as_posix() == "release.json":
+                  raise ValueError("unexpected source entry")
+              if path.is_file():
+                  files[relative.as_posix()] = digest(relative)
+          release = {"schema": 2, "files": files, "platform": source, "collector": pin("server/ranking-collector-official"),
+                     "host": pin("server/collector-host"), "bundleSha256": digest("host/main.mjs"),
+                     "collectorSha256": digest("cloud.py"), "composeSha256": digest("deploy/compose.yaml")}
+          (root / "release.json").write_text(json.dumps(release, sort_keys=True) + "\n")
+          PYTHON
       - name: Deploy to the collector host
         env:
           KEY: ${{ secrets.COLLECTOR_DEPLOY_KEY }}
