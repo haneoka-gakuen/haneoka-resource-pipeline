@@ -23,11 +23,6 @@ jobs:
     runs-on: ubuntu-24.04
     environment: source-read
     timeout-minutes: 15
-    env:
-      AWS_EC2_METADATA_DISABLED: "true"
-      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-      AWS_MAX_ATTEMPTS: "3"
     steps:
       - name: Resolve trusted platform main
         id: source
@@ -57,27 +52,25 @@ jobs:
       - name: Read private source checkpoints and collector receipt
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
           umask 077
           cd "$RUNNER_TEMP"
           mkdir social
           cd social
-          store=(aws --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --region auto s3api)
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/haneoka-official-rankings/objects/official/social/v1"
           for item in sources/host sources/actions sources/checkpoints posts; do
             file="${item##*/}"
-            if ! "${store[@]}" get-object --bucket haneoka-official-rankings \
-                --key "official/social/v1/$item.json" --query ETag --output text \
-                "$file.json" >"$file.etag" 2>read-error; then
-              if [[ "$file" != posts ]] && grep -Eq 'NoSuchKey|[(]404[)]' read-error; then
-                : >"$file.etag"
-              else
-                echo "::error::Unable to read $file metadata"
-                grep -Eo '[(][A-Za-z0-9]+[)]' read-error | head -1 || true
-                exit 1
-              fi
+            status=$(curl -sS --retry 2 --max-time 45 -o "$file.json" -w '%{response_code}' \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$base/$item.json")
+            if [[ "$status" == 404 && "$file" != posts ]]; then
+              rm "$file.json"
+            elif [[ "$status" != 200 ]]; then
+              echo "::error::Unable to read $file metadata (HTTP $status)"
+              exit 1
+            else
+              jq -e 'type == "array" or (type == "object" and .success != false)' "$file.json" >/dev/null
             fi
           done
       - name: Collect public metadata without private credentials
@@ -92,16 +85,22 @@ jobs:
       - name: Submit pending records before advancing source cursors
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
+          umask 077
           cd "$RUNNER_TEMP/social"
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/haneoka-official-rankings/objects/official/social/v1/sources"
           for file in actions checkpoints; do
             if [[ -e "$file.json" ]] && cmp -s "$file.json" "next-$file.json"; then continue; fi
-            condition=(--if-none-match '*')
-            if [[ -s "$file.etag" ]]; then condition=(--if-match "$(cat "$file.etag")"); fi
-            aws --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --region auto s3api \
-              put-object --bucket haneoka-official-rankings --key "official/social/v1/sources/$file.json" \
-              --body "next-$file.json" --content-type application/json "${condition[@]}" >/dev/null
+            status=$(curl -sS --retry 2 --max-time 45 -o current -w '%{response_code}' \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$base/$file.json")
+            if [[ -e "$file.json" ]]; then
+              [[ "$status" == 200 ]] && cmp -s "$file.json" current || { echo "::error::$file changed during collection"; exit 1; }
+            else
+              [[ "$status" == 404 ]] || exit 1
+            fi
+            curl -fsS --max-time 60 -o result --request PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              -H "Content-Type: application/json" --data-binary "@next-$file.json" "$base/$file.json"
+            jq -e '.success == true' result >/dev/null
           done
