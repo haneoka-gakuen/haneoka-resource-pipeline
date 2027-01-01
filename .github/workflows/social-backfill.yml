@@ -1,0 +1,107 @@
+name: Social feed backfill
+
+on:
+  schedule:
+    - cron: "37 * * * *"
+  workflow_dispatch:
+    inputs:
+      backfill:
+        description: Include a larger batch of older public posts
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: social-feed-backfill
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.PRODUCTION_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    environment: source-read
+    timeout-minutes: 15
+    env:
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      AWS_MAX_ATTEMPTS: "3"
+    steps:
+      - name: Resolve trusted platform main
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          REPOSITORY: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$REPOSITORY/branches/main" --jq '.commit.sha')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          printf 'Source `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ vars.HANEOKA_SOURCE_REPOSITORY }}
+          ref: ${{ steps.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          sparse-checkout: |
+            server
+            src/lib
+            src/config
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Read private source checkpoints and collector receipt
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          mkdir social
+          cd social
+          store=(aws --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --region auto s3api)
+          for item in sources/host sources/actions sources/checkpoints posts; do
+            file="${item##*/}"
+            if ! "${store[@]}" get-object --bucket haneoka-official-rankings \
+                --key "official/social/v1/$item.json" --query ETag --output text \
+                "$file.json" >"$file.etag" 2>read-error; then
+              if [[ "$file" != posts ]] && grep -Eq 'NoSuchKey|[(]404[)]' read-error; then
+                : >"$file.etag"
+              else
+                echo "::error::Unable to read $file metadata"
+                grep -Eo '[(][A-Za-z0-9]+[)]' read-error | head -1 || true
+                exit 1
+              fi
+            fi
+          done
+      - name: Collect public metadata without private credentials
+        env:
+          BACKFILL: ${{ inputs.backfill || false }}
+        run: |
+          set -euo pipefail
+          umask 077
+          flags=()
+          if [[ "$BACKFILL" == true ]]; then flags+=(--backfill); fi
+          node server/social-actions.ts "$RUNNER_TEMP/social" "${flags[@]}"
+      - name: Submit pending records before advancing source cursors
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/social"
+          for file in actions checkpoints; do
+            if [[ -e "$file.json" ]] && cmp -s "$file.json" "next-$file.json"; then continue; fi
+            condition=(--if-none-match '*')
+            if [[ -s "$file.etag" ]]; then condition=(--if-match "$(cat "$file.etag")"); fi
+            aws --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --region auto s3api \
+              put-object --bucket haneoka-official-rankings --key "official/social/v1/sources/$file.json" \
+              --body "next-$file.json" --content-type application/json "${condition[@]}" >/dev/null
+          done
