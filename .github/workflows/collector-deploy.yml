@@ -71,10 +71,12 @@ jobs:
               return subprocess.check_output(("git", *args), text=True).strip()
           def pin(path):
               actual = git("-C", path, "rev-parse", "HEAD")
-              assert actual == git("rev-parse", "HEAD:" + path) and re.fullmatch("[0-9a-f]{40}", actual)
+              if actual != git("rev-parse", "HEAD:" + path) or not re.fullmatch("[0-9a-f]{40}", actual):
+                  raise ValueError("collector component revision does not match the platform pin")
               return actual
           source = git("rev-parse", "HEAD")
-          assert source == os.environ["SOURCE_SHA"] and re.fullmatch("[0-9a-f]{40}", source)
+          if source != os.environ["SOURCE_SHA"] or not re.fullmatch("[0-9a-f]{40}", source):
+              raise ValueError("platform revision does not match the requested source")
           root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "collector"
           def digest(path):
               with (root / path).open("rb") as stream:
